@@ -15,7 +15,7 @@ ALLOWED_ORIGINS = [
     "http://localhost:3002",
     "https://funhub-api-backend-y2025",
     "https://fun.kaibigangpt.com",
-    "https://mixmo.kaibigangpt.com",
+    "https://mixmo.byant.dev",
     "https://quizmo.kaibigangpt.com",
     "https://quizmo-mocha.vercel.app",
 ]
