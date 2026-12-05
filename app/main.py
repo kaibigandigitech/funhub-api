@@ -8,29 +8,25 @@ from app.api import api_router
 from app.core.config import settings
 from app.core.limiter import limiter
 
-# Allowed origins for CORS
-ALLOWED_ORIGINS = [
-    "http://localhost:3000",
-    "http://localhost:3001",
-    "http://localhost:3002",
-    "https://funhub-api-backend-y2025",
-    "https://fun.kaibigangpt.com",
-    "https://mixmo.byant.dev",
-    "https://quizmo.kaibigangpt.com",
-    "https://quizmo-mocha.vercel.app",
-]
-
 
 def create_app() -> FastAPI:
-    app = FastAPI(title="FunHub Backend", version=settings.version)
+    settings.check()
 
-    # Add CORS middleware FIRST (before other middleware)
+    app = FastAPI(
+        title="FunHub Backend",
+        version=settings.version,
+        # Interactive docs only while developing.
+        docs_url="/docs" if settings.is_development else None,
+        redoc_url=None,
+        openapi_url="/openapi.json" if settings.is_development else None,
+    )
+
     app.add_middleware(
         CORSMiddleware,
-        allow_origins=ALLOWED_ORIGINS,
+        allow_origins=settings.origins,
         allow_credentials=True,
-        allow_methods=["*"],
-        allow_headers=["*"],
+        allow_methods=["GET", "POST", "OPTIONS"],
+        allow_headers=["Authorization", "Content-Type", "X-Device-ID"],
     )
 
     @app.exception_handler(RateLimitExceeded)

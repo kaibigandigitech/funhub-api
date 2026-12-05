@@ -39,62 +39,43 @@ Centralized Python FastAPI backend for all FunHub games (MixMo, QuizMo, etc.)
 
 ## Local Development
 
-```bash
-# Create virtual environment
+```powershell
 python -m venv .venv
-
-# Activate (Windows)
 .\.venv\Scripts\Activate.ps1
-
-# Install dependencies
-pip install -r requirements.txt
-
-# Copy environment file
-cp .env.example .env
-# Edit .env with your credentials
-
-# Run server
+pip install -r requirements.txt pytest
+copy .env.example .env   # then fill it in
 uvicorn app.main:app --reload --port 8000
 ```
 
+With `ENVIRONMENT=development`, `/docs` is available and `/auth/request-otp` returns the code in the response instead of emailing it.
+
+Run the tests with `pytest`. They use a stand-in database client and need no Supabase project.
+
 ## Environment Variables
 
-| Variable | Description |
-|----------|-------------|
-| `SUPABASE_URL` | Supabase project URL |
-| `SUPABASE_KEY` | Supabase anon key |
-| `JWT_SECRET` | Secret for signing session tokens |
-| `ENVIRONMENT` | `development` or `production` |
-| `PAYPAL_CLIENT_ID` | PayPal app client ID |
-| `PAYPAL_CLIENT_SECRET` | PayPal app client secret |
+| Variable | Required | Description |
+|----------|----------|-------------|
+| `SUPABASE_URL` | yes | Supabase project URL |
+| `SUPABASE_SERVICE_ROLE_KEY` | yes | Supabase **secret** key (`sb_secret_...`) or legacy `service_role` key. Server-only. |
+| `JWT_SECRET` | yes | 32+ random characters for signing session and game tokens |
+| `RESEND_API_KEY` | for sign-in | Resend API key for emailing sign-in codes |
+| `OTP_EMAIL_FROM` | for sign-in | Sender, e.g. `FunHub <no-reply@byant.dev>` (domain verified in Resend) |
+| `PAYPAL_CLIENT_ID` / `PAYPAL_CLIENT_SECRET` | for purchases | PayPal REST app keys (live in production) |
+| `ENVIRONMENT` | no | `production` (default) or `development` |
+| `ALLOWED_ORIGINS` | no | Comma-separated browser origins; defaults in `app/core/config.py` |
 
-## Deployment to Render
+## Database
 
-1. Push code to GitHub
-2. Create new Web Service on [Render](https://render.com)
-3. Connect your GitHub repo
-4. Set root directory to `funhub-api`
-5. Set build command: `pip install -r requirements.txt`
-6. Set start command: `uvicorn app.main:app --host 0.0.0.0 --port $PORT`
-7. Add environment variables in Render dashboard
-8. Deploy!
+Create a Supabase project and run `supabase/schema.sql` once in the SQL Editor. It creates every table, the credit, purchase and sign-in functions, and seeds the `mixmo` and `quizmo` games.
 
-### Keep-Alive (Free Tier)
+Row-level security is on for every table with no policies, and the browser roles (`anon`, `authenticated`) have no privileges, so only this API, using the secret key, can read or write data.
 
-Render free tier spins down after 15 minutes of inactivity. We use GitHub Actions to ping the health endpoint every 14 minutes.
+## Deployment (Vercel)
 
-1. Add `FUNHUB_API_URL` secret to your GitHub repo (e.g., `https://funhub-api.onrender.com`)
-2. The `.github/workflows/keep-alive.yml` will automatically run
+The app is served from `app.main:app` (set in `pyproject.toml` under `[tool.vercel]`).
 
-## Database Migration
+1. Import this repo as a new Vercel project. Vercel detects FastAPI; leave build settings as they are.
+2. Add the environment variables above for Production (and Preview if you use it).
+3. Deploy, then open `/health`.
 
-Run the SQL migration in Supabase SQL Editor:
-- `docs/supabase-migration-v2.sql`
-
-This creates: `accounts`, `players`, `otp_codes`, `game_sessions`, `used_order_ids`, `credit_transactions`, `leaderboards`
-
-## API Documentation
-
-Once running, visit:
-- Swagger UI: http://localhost:8000/docs
-- ReDoc: http://localhost:8000/redoc
+Rate limits are kept in memory per running instance, so on Vercel they slow abuse down rather than enforce a hard global cap.

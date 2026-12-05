@@ -4,7 +4,6 @@ Handles game session tokens for anti-cheat score validation.
 """
 
 from datetime import datetime, timedelta, timezone
-from typing import Literal
 from uuid import uuid4
 
 import jwt

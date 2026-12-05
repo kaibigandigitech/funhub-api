@@ -1,0 +1,32 @@
+# Changelog
+
+## [0.2.0] - Unreleased
+
+> Moves the API from Render to Vercel, on a new locked-down Supabase database.
+
+### Added
+- **Vercel hosting**: the FastAPI app runs on Vercel's Python runtime (`[tool.vercel]` in `pyproject.toml`).
+- **New database schema** in `supabase/schema.sql`. Every table is closed to browser keys; only the API's server key can read or write.
+- Sign-in codes are now **emailed through Resend**. Before, they were stored but never sent, so sign-in only worked in development.
+- Route tests in `tests/` (`pytest`).
+
+### Improved
+- Credit changes, purchases and sign-in checks each run as **one database transaction**, so two requests at once can't overspend credits or credit the same PayPal order twice.
+- Sign-in codes are burned after **5 wrong guesses**, and emails are stored in lower case.
+- Purchases check the currency (USD) as well as the amount, and unknown packages are refused before PayPal is called.
+- Rate limits use the real visitor IP on Vercel.
+- Production refuses to start without a strong `JWT_SECRET` and the Supabase keys, and hides `/docs`.
+- CORS allows only the headers and methods the apps use, and adds `funhub.byant.dev`.
+
+### Fixed
+- The `X-Device-ID` header was never read (the API looked for `x_device_id`), so the credits and player endpoints rejected every app request.
+- Quizmo's `value` and `mega` packages were rejected; Mixmo's `premium-24h` would have removed a credit instead of adding one. It is refused until Mixmo Plus exists.
+- Recording a PayPal order wrote `device_id` and `package` columns that the documented `used_order_ids` table (`docs/supabase-migration-v2.sql`) doesn't have.
+- Internal error details are no longer sent to the browser.
+
+### Removed
+- Render config (`render.yaml`, `Procfile`).
+
+## [0.1.0] - 2025-12-09
+
+> First version on Render: players, credits, OTP sign-in, PayPal checks, game sessions and leaderboards.

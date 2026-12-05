@@ -95,7 +95,7 @@ async def register_player(payload: PlayerRegisterRequest) -> PlayerResponse:
 
 
 @router.get("/me", response_model=PlayerResponse, summary="Get player and linked account")
-async def get_me(x_device_id: Optional[str] = Header(None, convert_underscores=False)) -> PlayerResponse:
+async def get_me(x_device_id: Optional[str] = Header(None, alias="X-Device-ID")) -> PlayerResponse:
     if not x_device_id:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Missing X-Device-ID header")
 

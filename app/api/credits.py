@@ -1,5 +1,7 @@
 from datetime import datetime, timezone
+import logging
 from typing import Any, Optional
+
 import httpx
 
 import jwt
@@ -10,6 +12,8 @@ from app.core.auth import verify_session_token
 from app.core.config import settings
 from app.core.limiter import limiter
 from app.core.supabase import get_supabase_client
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/credits", tags=["credits"])
 
@@ -86,10 +90,38 @@ def _update_last_active(player_id: str) -> None:
     sb.table("players").update({"last_active_at": datetime.now(timezone.utc).isoformat()}).eq("id", player_id).execute()
 
 
-@router.get("", response_model=CreditsResponse, summary="Get available credits")
-async def get_credits(x_device_id: Optional[str] = Header(None, convert_underscores=False), authorization: Optional[str] = Header(None)) -> CreditsResponse:
-    device_id = _require_device(x_device_id)
+def _db_error_code(exc: Exception) -> str:
+    """The message raised by a database function, e.g. 'insufficient_credits'."""
+    return str(getattr(exc, "message", "") or exc)
+
+
+def _change_credits(
+    *, account_id: Optional[str], player_id: Optional[str], delta: int, type_: str, game: Optional[str] = None, metadata: Optional[dict] = None
+) -> int:
+    """Adds or removes credits in one database transaction and logs it. Returns the new balance."""
     sb = get_supabase_client()
+    try:
+        result = sb.rpc(
+            "change_credits",
+            {
+                "p_account_id": account_id,
+                "p_player_id": None if account_id else player_id,
+                "p_delta": delta,
+                "p_type": type_,
+                "p_game_slug": game,
+                "p_metadata": metadata or {},
+            },
+        ).execute()
+    except Exception as exc:
+        if "insufficient_credits" in _db_error_code(exc):
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Insufficient credits") from None
+        raise
+    return int(result.data)
+
+
+@router.get("", response_model=CreditsResponse, summary="Get available credits")
+async def get_credits(x_device_id: Optional[str] = Header(None, alias="X-Device-ID"), authorization: Optional[str] = Header(None)) -> CreditsResponse:
+    device_id = _require_device(x_device_id)
 
     player = _fetch_player(device_id)
     if not player:
@@ -109,9 +141,8 @@ async def get_credits(x_device_id: Optional[str] = Header(None, convert_undersco
 
 @router.post("/use", response_model=UseCreditsResponse, summary="Consume credits")
 @limiter.limit("30/minute")
-async def use_credits(request: Request, payload: UseCreditsPayload, x_device_id: Optional[str] = Header(None, convert_underscores=False), authorization: Optional[str] = Header(None)) -> UseCreditsResponse:
+async def use_credits(request: Request, payload: UseCreditsPayload, x_device_id: Optional[str] = Header(None, alias="X-Device-ID"), authorization: Optional[str] = Header(None)) -> UseCreditsResponse:
     device_id = _require_device(x_device_id)
-    sb = get_supabase_client()
 
     player = _fetch_player(device_id)
     if not player:
@@ -120,23 +151,10 @@ async def use_credits(request: Request, payload: UseCreditsPayload, x_device_id:
     _update_last_active(player["id"])
 
     account_id = _get_account_id_from_auth(authorization) or player.get("account_id")
-    if account_id:
-        account = _fetch_account(account_id)
-        if not account:
-            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Account not found")
-        balance = account.get("credits", 0)
-        if balance < payload.amount:
-            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Insufficient credits")
-        new_balance = balance - payload.amount
-        sb.table("accounts").update({"credits": new_balance}).eq("id", account_id).execute()
-        return UseCreditsResponse(credits=new_balance, used=payload.amount, source="account")
-
-    balance = player.get("local_credits", 0)
-    if balance < payload.amount:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Insufficient credits")
-    new_balance = balance - payload.amount
-    sb.table("players").update({"local_credits": new_balance}).eq("id", player["id"]).execute()
-    return UseCreditsResponse(credits=new_balance, used=payload.amount, source="local")
+    new_balance = _change_credits(
+        account_id=account_id, player_id=player["id"], delta=-payload.amount, type_=payload.type, game=payload.game
+    )
+    return UseCreditsResponse(credits=new_balance, used=payload.amount, source="account" if account_id else "local")
 
 
 @router.post("/verify-purchase", summary="Verify PayPal order and grant credits")
@@ -144,7 +162,7 @@ async def use_credits(request: Request, payload: UseCreditsPayload, x_device_id:
 async def verify_purchase(
     request: Request,
     payload: VerifyPurchasePayload,
-    x_device_id: Optional[str] = Header(None, convert_underscores=False),
+    x_device_id: Optional[str] = Header(None, alias="X-Device-ID"),
     authorization: Optional[str] = Header(None),
 ) -> dict[str, Any]:
     """
@@ -174,111 +192,61 @@ async def verify_purchase(
             detail="PayPal verification not configured",
         )
 
-    # 1. Check if order already used (replay attack prevention)
-    existing = (
-        sb.table("used_order_ids")
-        .select("id")
-        .eq("order_id", payload.order_id)
-        .limit(1)
-        .execute()
-    )
-    if existing.data:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="This order has already been processed",
-        )
+    # 1. Only known packages, checked before calling PayPal
+    package_info = CREDIT_PACKAGES.get(payload.package)
+    if not package_info:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"Unknown package: {payload.package}")
 
-    # 2. Verify order with PayPal API
+    # 2. Quick replay check (the database enforces it again when granting)
+    existing = sb.table("used_order_ids").select("id").eq("order_id", payload.order_id).limit(1).execute()
+    if existing.data:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="This order has already been processed")
+
+    # 3. Verify the order with PayPal
     paypal_order = await _verify_paypal_order(payload.order_id)
     if not paypal_order:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Invalid or incomplete PayPal order",
-        )
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid or incomplete PayPal order")
 
-    # 3. Validate package and amount
-    package_info = HINT_PACKAGES.get(payload.package)
-    if not package_info:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"Unknown package: {payload.package}",
-        )
+    if paypal_order["currency"] != "USD" or abs(paypal_order["amount"] - package_info["price"]) > 0.01:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Payment amount does not match package price")
 
-    # Verify the payment amount matches the package price
-    paid_amount = paypal_order.get("amount", 0)
-    expected_amount = package_info["price"]
-    if abs(paid_amount - expected_amount) > 0.01:  # Allow 1 cent tolerance
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Payment amount does not match package price",
-        )
-
-    # 4. Record the order ID to prevent replay attacks
-    sb.table("used_order_ids").insert(
-        {
-            "order_id": payload.order_id,
-            "device_id": device_id,
-            "package": payload.package,
-            "amount": paid_amount,
-        }
-    ).execute()
-
-    # 5. Grant credits
-    credits_to_add = package_info["credits"]
+    # 4. Record the order and add the credits in one transaction
     account_id = _get_account_id_from_auth(authorization) or player.get("account_id")
-
-    if account_id:
-        # Add to account credits
-        account = _fetch_account(account_id)
-        if account:
-            new_balance = account.get("credits", 0) + credits_to_add
-            sb.table("accounts").update({"credits": new_balance}).eq("id", account_id).execute()
-            
-            # Record transaction
-            sb.table("credit_transactions").insert(
-                {
-                    "account_id": account_id,
-                    "amount": credits_to_add,
-                    "type": "purchase",
-                    "metadata": {"order_id": payload.order_id, "package": payload.package},
-                }
-            ).execute()
-            
-            return {
-                "success": True,
-                "credits_added": credits_to_add,
-                "new_balance": new_balance,
-                "source": "account",
-            }
-
-    # Add to local credits
-    new_balance = player.get("local_credits", 0) + credits_to_add
-    sb.table("players").update({"local_credits": new_balance}).eq("id", player["id"]).execute()
-
-    # Record transaction
-    sb.table("credit_transactions").insert(
-        {
-            "player_id": player["id"],
-            "amount": credits_to_add,
-            "type": "purchase",
-            "metadata": {"order_id": payload.order_id, "package": payload.package},
-        }
-    ).execute()
+    try:
+        new_balance = sb.rpc(
+            "grant_purchase",
+            {
+                "p_order_id": payload.order_id,
+                "p_account_id": account_id,
+                "p_player_id": None if account_id else player["id"],
+                "p_amount": paypal_order["amount"],
+                "p_currency": paypal_order["currency"],
+                "p_credits": package_info["credits"],
+                "p_package": payload.package,
+            },
+        ).execute().data
+    except Exception as exc:
+        if "order_used" in _db_error_code(exc):
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="This order has already been processed") from None
+        raise
 
     return {
         "success": True,
-        "credits_added": credits_to_add,
-        "new_balance": new_balance,
-        "source": "local",
+        "credits_added": package_info["credits"],
+        "new_balance": int(new_balance),
+        "source": "account" if account_id else "local",
     }
 
 
-# Hint packages - must match frontend configuration
-HINT_PACKAGES = {
+# Credit packages sold by Mixmo and Quizmo, priced in USD. Keep in step with each
+# app's src/lib/paypal.ts. Mixmo's "premium-24h" (unlimited hints) is not sold
+# through the server until Mixmo Plus is built, so it is rejected here.
+CREDIT_PACKAGES = {
     "starter": {"credits": 5, "price": 0.49},
     "popular": {"credits": 15, "price": 1.29},
-    "best-value": {"credits": 50, "price": 2.99},
-    "premium-24h": {"credits": -1, "price": 4.99},  # -1 = unlimited (special handling)
+    "value": {"credits": 50, "price": 2.99},       # Quizmo's id
+    "best-value": {"credits": 50, "price": 2.99},  # Mixmo's id
+    "mega": {"credits": 100, "price": 4.99},
 }
 
 
@@ -349,4 +317,5 @@ async def _verify_paypal_order(order_id: str) -> Optional[dict[str, Any]]:
             }
 
     except Exception:
+        logger.exception("PayPal order check failed")
         return None

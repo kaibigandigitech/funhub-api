@@ -4,6 +4,7 @@ Handles score submission with anti-cheat validation and leaderboard retrieval.
 """
 
 from datetime import datetime, timedelta, timezone
+import logging
 from typing import Literal, Optional
 
 from fastapi import APIRouter, HTTPException, Query, Request
@@ -18,6 +19,8 @@ from app.api.games import (
     check_session_used,
     mark_session_used,
 )
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/leaderboard", tags=["leaderboard"])
 
@@ -121,7 +124,6 @@ async def submit_score(
                 detail="Session token is for a different game",
             )
 
-        session_id = session_data["session_id"]
         device_id = session_data["device_id"]
         started_at = session_data["started_at"]
 
@@ -201,11 +203,9 @@ async def submit_score(
         )
     except HTTPException:
         raise
-    except Exception as e:
-        import traceback
-        print(f"Error in submit_score: {e}")
-        traceback.print_exc()
-        raise HTTPException(status_code=500, detail=f"Internal error: {str(e)}")
+    except Exception:
+        logger.exception("submit_score failed")
+        raise HTTPException(status_code=500, detail="Internal error") from None
 
 
 @router.get("/{game_slug}", response_model=LeaderboardResponse)

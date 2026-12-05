@@ -1,16 +1,24 @@
 from datetime import datetime, timedelta, timezone
+import logging
 import secrets
-from typing import Any, Optional
+from typing import Any
 
 from fastapi import APIRouter, HTTPException, Request, status
 from pydantic import BaseModel, EmailStr, Field
 
 from app.core.auth import create_session_token
 from app.core.config import settings
+from app.core.email import EmailNotConfigured, send_sign_in_code
 from app.core.limiter import limiter
 from app.core.supabase import get_supabase_client
 
+logger = logging.getLogger(__name__)
+
 router = APIRouter(prefix="/auth", tags=["auth"])
+
+OTP_TTL_MINUTES = 10
+
+ACCOUNT_FIELDS = "id,email,display_name,credits,is_verified,created_at,updated_at"
 
 
 class RequestOtpPayload(BaseModel):
@@ -20,7 +28,7 @@ class RequestOtpPayload(BaseModel):
 
 class VerifyOtpPayload(BaseModel):
     email: EmailStr
-    code: str = Field(..., min_length=6, max_length=6)
+    code: str = Field(..., pattern=r"^\d{6}$")
     device_id: str = Field(..., min_length=3, max_length=255)
 
 
@@ -32,13 +40,7 @@ class VerifyOtpResponse(BaseModel):
 
 def _get_or_create_player(device_id: str) -> dict[str, Any]:
     sb = get_supabase_client()
-    existing = (
-        sb.table("players")
-        .select("*")
-        .eq("device_id", device_id)
-        .limit(1)
-        .execute()
-    )
+    existing = sb.table("players").select("*").eq("device_id", device_id).limit(1).execute()
     if existing.data:
         return existing.data[0]
 
@@ -47,85 +49,70 @@ def _get_or_create_player(device_id: str) -> dict[str, Any]:
         "display_name": "Anonymous",
         "last_active_at": datetime.now(timezone.utc).isoformat(),
     }
-    created = sb.table("players").insert(record, returning="representation").execute()
+    created = sb.table("players").upsert(record, on_conflict="device_id").execute()
     return created.data[0]
 
 
-def _get_account(account_id: str) -> Optional[dict[str, Any]]:
-    sb = get_supabase_client()
-    res = (
-        sb.table("accounts")
-        .select("id,email,display_name,credits,is_verified,created_at,updated_at")
-        .eq("id", account_id)
-        .limit(1)
-        .execute()
-    )
-    return res.data[0] if res.data else None
-
-
-@router.post("/request-otp", summary="Request an OTP code")
+@router.post("/request-otp", summary="Email a sign-in code")
 @limiter.limit("3/hour")
 async def request_otp(payload: RequestOtpPayload, request: Request) -> dict[str, Any]:
     sb = get_supabase_client()
+    email = payload.email.lower()
     code = f"{secrets.randbelow(1_000_000):06d}"
-    expires_at = datetime.now(timezone.utc) + timedelta(minutes=10)
+    expires_at = datetime.now(timezone.utc) + timedelta(minutes=OTP_TTL_MINUTES)
 
-    record = {
-        "email": payload.email,
-        "code": code,
-        "device_id": payload.device_id,
-        "expires_at": expires_at.isoformat(),
-    }
-    sb.table("otp_codes").insert(record).execute()
+    sb.table("otp_codes").insert(
+        {"email": email, "code": code, "device_id": payload.device_id, "expires_at": expires_at.isoformat()}
+    ).execute()
 
-    response: dict[str, Any] = {"message": "Code sent", "expires_in": 600}
-    if settings.environment.lower() == "development":
+    if not settings.is_development:
+        try:
+            await send_sign_in_code(email, code)
+        except EmailNotConfigured:
+            raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="Email sign-in is not available yet") from None
+        except Exception:
+            logger.exception("Sending the sign-in email failed")
+            raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail="Could not send the code, try again") from None
+
+    response: dict[str, Any] = {"message": "Code sent", "expires_in": OTP_TTL_MINUTES * 60}
+    if settings.is_development:
         response["debug_code"] = code
     return response
 
 
-@router.post("/verify-otp", response_model=VerifyOtpResponse, summary="Verify OTP and issue session token")
+# Messages for each outcome of the check_otp database function.
+OTP_ERRORS = {
+    "invalid": "Invalid or used code",
+    "expired": "Code expired",
+    "locked": "Too many wrong attempts, request a new code",
+}
+
+
+@router.post("/verify-otp", response_model=VerifyOtpResponse, summary="Verify a sign-in code and issue a session token")
 @limiter.limit("10/minute")
 async def verify_otp(payload: VerifyOtpPayload, request: Request) -> VerifyOtpResponse:
     sb = get_supabase_client()
-    now = datetime.now(timezone.utc)
+    email = payload.email.lower()
+    now = datetime.now(timezone.utc).isoformat()
 
-    code_res = (
-        sb.table("otp_codes")
-        .select("*")
-        .eq("email", payload.email)
-        .eq("code", payload.code)
-        .is_("used_at", None)
-        .order("created_at", desc=True)
-        .limit(1)
+    # Checks the latest code for this email; 5 wrong guesses burn it.
+    result = sb.rpc("check_otp", {"p_email": email, "p_code": payload.code}).execute().data
+    if result != "ok":
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=OTP_ERRORS.get(result, OTP_ERRORS["invalid"]))
+
+    account = (
+        sb.table("accounts")
+        .upsert({"email": email, "is_verified": True, "last_login_at": now}, on_conflict="email")
         .execute()
+        .data[0]
     )
-
-    if not code_res.data:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid or used code")
-
-    code_row = code_res.data[0]
-    expires_at = datetime.fromisoformat(code_row["expires_at"])
-    if expires_at < now:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Code expired")
-
-    sb.table("otp_codes").update({"used_at": now.isoformat()}).eq("id", code_row["id"]).execute()
-
-    account_res = sb.table("accounts").upsert({"email": payload.email}, on_conflict="email", returning="representation").execute()
-    account = account_res.data[0]
-
     player = _get_or_create_player(payload.device_id)
 
-    local_credits = player.get("local_credits") or 0
-    if local_credits > 0:
-        sb.table("accounts").update({"credits": account.get("credits", 0) + local_credits}).eq("id", account["id"]).execute()
-        sb.table("players").update({"local_credits": 0}).eq("id", player["id"]).execute()
-        account = _get_account(account["id"]) or account
+    # Moves any credits bought before signing in onto the account, and links the device.
+    sb.rpc("link_player_to_account", {"p_player_id": player["id"], "p_account_id": account["id"]}).execute()
 
-    sb.table("players").update({"account_id": account["id"], "last_active_at": now.isoformat()}).eq("id", player["id"]).execute()
-    player["account_id"] = account["id"]
-    player["local_credits"] = 0
+    account = sb.table("accounts").select(ACCOUNT_FIELDS).eq("id", account["id"]).limit(1).execute().data[0]
+    player = sb.table("players").select("*").eq("id", player["id"]).limit(1).execute().data[0]
 
     session_token = create_session_token(account_id=account["id"])
-
     return VerifyOtpResponse(session_token=session_token, account=account, player=player)
