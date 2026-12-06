@@ -25,7 +25,7 @@ class Settings(BaseSettings):
 
     # Defaults to production so a missing variable never exposes debug behaviour.
     environment: str = "production"
-    version: str = "0.3.1"
+    version: str = "0.3.2"
 
     jwt_secret: str = ""
     jwt_algorithm: str = "HS256"
@@ -41,6 +41,9 @@ class Settings(BaseSettings):
     # Sign-in codes are emailed through Resend (https://resend.com).
     resend_api_key: str = ""
     otp_email_from: str = "FunHub <no-reply@byant.dev>"
+
+    # Optional. When set, /cron/keepalive only accepts Vercel Cron's "Bearer <CRON_SECRET>" header.
+    cron_secret: str = ""
 
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
 

@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.3.2] - 2026-12-06
+
+> A daily keep-alive, so the free production database never pauses.
+
+### Added
+- **Daily keep-alive**: Vercel Cron calls `GET /cron/keepalive` once a day (03:00 UTC, set in `vercel.json`). It makes one tiny database read, because Supabase pauses a free project after about 7 days without activity. If the optional `CRON_SECRET` variable is set, the route only accepts Vercel Cron's `Bearer` header; it is rate-limited to 10 calls an hour either way.
+
 ## [0.3.1] - 2026-12-06
 
 > Safer score submission for the leaderboard, ready for Quizmo.

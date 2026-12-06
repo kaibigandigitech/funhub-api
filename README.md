@@ -69,6 +69,9 @@ Run the tests with `pytest`. They use a stand-in database client and need no Sup
 | `PAYPAL_CLIENT_ID` / `PAYPAL_CLIENT_SECRET` | for purchases | PayPal REST app keys (live in production) |
 | `ENVIRONMENT` | no | `production` (default) or `development` |
 | `ALLOWED_ORIGINS` | no | Comma-separated browser origins; defaults in `app/core/config.py` |
+| `CRON_SECRET` | recommended | 16+ random characters. Vercel Cron sends it to `/cron/keepalive`, and other callers are refused. Without it the route is open (rate-limited). |
+
+The daily keep-alive in `vercel.json` stops Supabase from pausing the free production project. Vercel runs cron jobs only on production deployments, and the Hobby plan allows one run a day.
 
 ## Database
 

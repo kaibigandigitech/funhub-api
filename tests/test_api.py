@@ -8,6 +8,7 @@ from fastapi.testclient import TestClient
 
 from app.api import auth as auth_api
 from app.api import credits as credits_api
+from app.api import cron as cron_api
 from app.api import games as games_api
 from app.api import leaderboard as leaderboard_api
 from app.api import players as players_api
@@ -66,7 +67,7 @@ class FakeDB:
 @pytest.fixture
 def db(monkeypatch):
     fake = FakeDB(rows={"players": [PLAYER], "used_order_ids": []})
-    for module in (auth_api, credits_api, progress_api, games_api, leaderboard_api, players_api):
+    for module in (auth_api, credits_api, cron_api, progress_api, games_api, leaderboard_api, players_api):
         monkeypatch.setattr(module, "get_supabase_client", lambda: fake)
     return fake
 
@@ -312,3 +313,26 @@ def test_register_keeps_saved_name(db):
     client.post("/players/register", json={"device_id": "dev-1"})
     update = next(p for t, op, p in db.writes if t == "players" and op == "update")
     assert "display_name" not in update
+
+
+# ---------- keep-alive cron ----------
+
+def test_keepalive_reads_database(db):
+    db.rows["games"] = [{"id": "g1"}]
+    r = client.get("/cron/keepalive")
+    assert r.status_code == 200 and r.json() == {"status": "ok"}
+
+
+def test_keepalive_requires_cron_secret_when_set(db, monkeypatch):
+    db.rows["games"] = [{"id": "g1"}]
+    monkeypatch.setattr(cron_api.settings, "cron_secret", "s3cret")
+    assert client.get("/cron/keepalive").status_code == 401
+    assert client.get("/cron/keepalive", headers={"Authorization": "Bearer wrong"}).status_code == 401
+    assert client.get("/cron/keepalive", headers={"Authorization": "Bearer s3cret"}).status_code == 200
+
+
+def test_keepalive_reports_database_failure(monkeypatch):
+    def broken():
+        raise RuntimeError("paused")
+    monkeypatch.setattr(cron_api, "get_supabase_client", broken)
+    assert client.get("/cron/keepalive").status_code == 503
