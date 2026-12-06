@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.5.2] - 2026-12-07
+
+> The hub moved to jukebox.byant.dev.
+
+### Removed
+- fun.kaibigangpt.com is no longer allowed to call the API. The hub now lives at jukebox.byant.dev, which was already allowed.
+
 ## [0.5.1] - 2026-12-07
 
 > Tidy-up after QuizMo's move.

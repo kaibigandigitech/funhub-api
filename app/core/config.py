@@ -6,7 +6,6 @@ DEFAULT_ALLOWED_ORIGINS = ",".join(
         "http://localhost:3000",
         "http://localhost:3001",
         "http://localhost:3002",
-        "https://fun.kaibigangpt.com",
         "https://funhub.byant.dev",
         "https://mixmo.byant.dev",
         "https://quizmo.byant.dev",
@@ -26,7 +25,7 @@ class Settings(BaseSettings):
 
     # Defaults to production so a missing variable never exposes debug behaviour.
     environment: str = "production"
-    version: str = "0.5.1"
+    version: str = "0.5.2"
 
     jwt_secret: str = ""
     jwt_algorithm: str = "HS256"
