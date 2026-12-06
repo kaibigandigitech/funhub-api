@@ -11,7 +11,6 @@ DEFAULT_ALLOWED_ORIGINS = ",".join(
         "https://mixmo.byant.dev",
         "https://quizmo.byant.dev",
         "https://jukebox.byant.dev",
-        "https://quizmo-mocha.vercel.app",
     ]
 )
 
@@ -27,7 +26,7 @@ class Settings(BaseSettings):
 
     # Defaults to production so a missing variable never exposes debug behaviour.
     environment: str = "production"
-    version: str = "0.5.0"
+    version: str = "0.5.1"
 
     jwt_secret: str = ""
     jwt_algorithm: str = "HS256"

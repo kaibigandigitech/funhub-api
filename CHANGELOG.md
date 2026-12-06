@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.5.1] - 2026-12-07
+
+> Tidy-up after QuizMo's move.
+
+### Removed
+- quizmo-mocha.vercel.app is no longer allowed to call the API. It only forwards to quizmo.byant.dev now.
+
 ## [0.5.0] - 2026-12-07
 
 > One sign-in for every game on byant.dev.
