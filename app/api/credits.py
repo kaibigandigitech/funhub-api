@@ -188,8 +188,7 @@ def _resolve_action(payload: UseCreditsPayload) -> str:
 def _revive_price(session_token: Optional[str], device_id: str) -> tuple[int, dict[str, Any]]:
     """Revives get dearer within one run (1, 2, 3 tokens) and stop after the third."""
     if not session_token:
-        # Quizmo 0.2.0 doesn't send its run yet: flat price until it updates.
-        return REVIVE_PRICES[0], {}
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="A revive needs the current game run")
     claims = verify_game_session_token(session_token)
     session_id = claims.get("session_id")
     if not session_id or claims.get("game_slug") != "quizmo" or claims.get("device_id") != device_id:

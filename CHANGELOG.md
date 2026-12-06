@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.6.0] - 2026-12-07
+
+> Every Quizmo revive now counts toward the run's limit.
+
+### Removed
+- A revive without the current game run is refused ("A revive needs the current game run") instead of costing a flat 1 Token. Only Quizmo 0.2.0 sent those, and every live copy is now newer. Before, it was a way around the 1/2/3 price and the three-revive limit.
+- funhub.byant.dev is no longer allowed to call the API. That address was never set up; the hub is at jukebox.byant.dev.
+
 ## [0.5.2] - 2026-12-07
 
 > The hub moved to jukebox.byant.dev.

@@ -176,11 +176,10 @@ def test_revive_rejects_other_runs(db, game, device):
     assert r.status_code == 400 and r.json()["detail"] == "Invalid game session" and not db.rpcs
 
 
-def test_revive_without_run_is_flat_price(db):
-    """Quizmo 0.2.0 doesn't send its run yet."""
-    db.rpc_results["change_credits"] = 4
-    r = client.post("/credits/use", json={"amount": 1, "type": "revive", "game": "quizmo"}, headers={"X-Device-ID": "dev-1"})
-    assert r.json()["used"] == 1 and db.rpcs[0][1]["p_metadata"] == {}
+@pytest.mark.parametrize("body", [{"action": "quizmo.revive"}, {"amount": 1, "type": "revive", "game": "quizmo"}])
+def test_revive_needs_a_run(db, body):
+    r = client.post("/credits/use", json=body, headers={"X-Device-ID": "dev-1"})
+    assert r.status_code == 400 and r.json()["detail"] == "A revive needs the current game run" and not db.rpcs
 
 
 def test_prices():
