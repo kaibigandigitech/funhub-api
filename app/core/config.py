@@ -9,6 +9,8 @@ DEFAULT_ALLOWED_ORIGINS = ",".join(
         "https://fun.kaibigangpt.com",
         "https://funhub.byant.dev",
         "https://mixmo.byant.dev",
+        "https://quizmo.byant.dev",
+        "https://jukebox.byant.dev",
         "https://quizmo-mocha.vercel.app",
     ]
 )
@@ -25,11 +27,15 @@ class Settings(BaseSettings):
 
     # Defaults to production so a missing variable never exposes debug behaviour.
     environment: str = "production"
-    version: str = "0.4.0"
+    version: str = "0.5.0"
 
     jwt_secret: str = ""
     jwt_algorithm: str = "HS256"
     jwt_exp_minutes: int = 60 * 24 * 30  # 30 days, so players stay signed in
+
+    # The shared sign-in cookie is set for this domain, so every game under it
+    # (mixmo.byant.dev, quizmo.byant.dev, jukebox.byant.dev) shares one sign-in.
+    cookie_domain: str = ".byant.dev"
 
     # Comma-separated list of browser origins allowed to call the API.
     allowed_origins: str = DEFAULT_ALLOWED_ORIGINS
@@ -50,6 +56,11 @@ class Settings(BaseSettings):
     @property
     def is_development(self) -> bool:
         return self.environment.lower() == "development"
+
+    @property
+    def session_cookie_domain(self) -> str | None:
+        """None while developing, so the cookie stays on localhost."""
+        return None if self.is_development or not self.cookie_domain else self.cookie_domain
 
     @property
     def origins(self) -> list[str]:

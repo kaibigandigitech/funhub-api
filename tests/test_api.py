@@ -403,3 +403,86 @@ def test_keepalive_reports_database_failure(monkeypatch):
         raise RuntimeError("paused")
     monkeypatch.setattr(cron_api, "get_supabase_client", broken)
     assert client.get("/cron/keepalive").status_code == 503
+
+
+# ---------- Shared sign-in cookie ----------
+
+MIXMO = "https://mixmo.byant.dev"
+
+
+def _signed_in_db(db, account_id="acc1", credits=7):
+    db.rows["accounts"] = [{"id": account_id, "email": "a@example.com", "credits": credits}]
+    db.rows["players"] = [{**PLAYER, "account_id": None}]
+
+
+def test_verify_otp_sets_shared_cookie(db):
+    db.rpc_results["check_otp"] = "ok"
+    db.rows["accounts"] = [{"id": "acc1", "email": "a@example.com", "credits": 0}]
+    r = client.post("/auth/verify-otp", json={"email": "a@example.com", "code": "123456", "device_id": "dev-1"})
+    cookie = r.headers["set-cookie"]
+    assert r.status_code == 200 and cookie.startswith("jbx_session=")
+    for part in ("Domain=.byant.dev", "HttpOnly", "Secure", "SameSite=lax", "Path=/"):
+        assert part in cookie
+
+
+def test_cookie_signs_in_from_a_game_site(db):
+    _signed_in_db(db)
+    token = create_session_token("acc1")
+    r = client.get("/credits", headers={"X-Device-ID": "dev-1", "Origin": MIXMO, "Cookie": f"jbx_session={token}"})
+    assert r.json() == {"credits": 7, "source": "account"}
+
+
+@pytest.mark.parametrize("origin", ["https://evil.example", "https://other.byant.dev", None])
+def test_cookie_ignored_from_other_sites(db, origin):
+    _signed_in_db(db)
+    headers = {"X-Device-ID": "dev-1", "Cookie": f"jbx_session={create_session_token('acc1')}"}
+    if origin:
+        headers["Origin"] = origin
+    assert client.get("/credits", headers=headers).json()["source"] == "local"
+
+
+@pytest.mark.parametrize("value", ["garbage", "a.b.c"])
+def test_bad_cookie_is_a_guest(db, value):
+    _signed_in_db(db)
+    r = client.get("/credits", headers={"X-Device-ID": "dev-1", "Origin": MIXMO, "Cookie": f"jbx_session={value}"})
+    assert r.status_code == 200 and r.json()["source"] == "local"
+
+
+def test_game_session_token_cookie_is_not_a_sign_in(db):
+    _signed_in_db(db)
+    token, _ = games_api.create_game_session_token("mixmo", "dev-1")
+    r = client.get("/credits", headers={"X-Device-ID": "dev-1", "Origin": MIXMO, "Cookie": f"jbx_session={token}"})
+    assert r.json()["source"] == "local"
+
+
+def test_session_links_device_and_renews_cookie(db):
+    _signed_in_db(db)
+    r = client.post("/auth/session", headers={"X-Device-ID": "dev-1", "Origin": MIXMO, "Cookie": f"jbx_session={create_session_token('acc1')}"})
+    assert r.json()["signed_in"] is True and r.json()["account"]["email"] == "a@example.com"
+    assert ("link_player_to_account", {"p_player_id": "p1", "p_account_id": "acc1"}) in db.rpcs
+    assert r.headers["set-cookie"].startswith("jbx_session=")
+
+
+def test_session_turns_an_old_token_into_a_cookie(db):
+    _signed_in_db(db)
+    r = client.post("/auth/session", headers={"Authorization": f"Bearer {create_session_token('acc1')}"})
+    assert r.json()["signed_in"] is True and "jbx_session=" in r.headers["set-cookie"]
+    assert not db.rpcs  # no device given, nothing to link
+
+
+@pytest.mark.parametrize("headers", [{}, {"Authorization": "Bearer nope"}, {"Origin": MIXMO, "Cookie": "jbx_session=nope"}])
+def test_session_signed_out(db, headers):
+    r = client.post("/auth/session", headers=headers)
+    assert r.json() == {"signed_in": False, "account": None} and "set-cookie" not in r.headers
+
+
+def test_sign_out_clears_cookie(db):
+    r = client.post("/auth/sign-out")
+    cookie = r.headers["set-cookie"]
+    assert r.json() == {"signed_out": True} and cookie.startswith('jbx_session=""') and "Max-Age=0" in cookie and "Domain=.byant.dev" in cookie
+
+
+def test_cors_allows_credentials_for_new_game_sites():
+    for origin in ("https://quizmo.byant.dev", "https://jukebox.byant.dev"):
+        r = client.options("/auth/session", headers={"Origin": origin, "Access-Control-Request-Method": "POST", "Access-Control-Request-Headers": "x-device-id"})
+        assert r.headers.get("access-control-allow-origin") == origin and r.headers.get("access-control-allow-credentials") == "true"

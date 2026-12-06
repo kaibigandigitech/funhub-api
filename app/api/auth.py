@@ -1,12 +1,12 @@
 from datetime import datetime, timedelta, timezone
 import logging
 import secrets
-from typing import Any
+from typing import Any, Optional
 
-from fastapi import APIRouter, HTTPException, Request, status
+from fastapi import APIRouter, Header, HTTPException, Request, Response, status
 from pydantic import BaseModel, EmailStr, Field
 
-from app.core.auth import create_session_token
+from app.core.auth import account_id_from_header, clear_session_cookie, create_session_token, set_session_cookie
 from app.core.config import settings
 from app.core.email import EmailNotConfigured, send_sign_in_code
 from app.core.limiter import limiter
@@ -90,7 +90,7 @@ OTP_ERRORS = {
 
 @router.post("/verify-otp", response_model=VerifyOtpResponse, summary="Verify a sign-in code and issue a session token")
 @limiter.limit("10/minute")
-async def verify_otp(payload: VerifyOtpPayload, request: Request) -> VerifyOtpResponse:
+async def verify_otp(payload: VerifyOtpPayload, request: Request, response: Response) -> VerifyOtpResponse:
     sb = get_supabase_client()
     email = payload.email.lower()
     now = datetime.now(timezone.utc).isoformat()
@@ -115,4 +115,51 @@ async def verify_otp(payload: VerifyOtpPayload, request: Request) -> VerifyOtpRe
     player = sb.table("players").select("*").eq("id", player["id"]).limit(1).execute().data[0]
 
     session_token = create_session_token(account_id=account["id"])
+    # Also signs this browser in to every other game on the games domain.
+    set_session_cookie(response, session_token)
     return VerifyOtpResponse(session_token=session_token, account=account, player=player)
+
+
+class SessionResponse(BaseModel):
+    signed_in: bool
+    account: Optional[dict[str, Any]] = None
+
+
+@router.post("/session", response_model=SessionResponse, summary="Pick up the shared sign-in")
+@limiter.limit("30/minute")
+async def resume_session(
+    request: Request,
+    response: Response,
+    x_device_id: Optional[str] = Header(None, alias="X-Device-ID"),
+    authorization: Optional[str] = Header(None),
+) -> SessionResponse:
+    """Tells a game whether this browser is signed in (by the shared cookie or a
+    token), and links the game's device to the account so its guest Tokens move over.
+    A signed-in call renews the cookie, so a token from before the shared sign-in
+    becomes a cookie, and players who keep playing stay signed in."""
+    try:
+        account_id = account_id_from_header(authorization)
+    except HTTPException:
+        return SessionResponse(signed_in=False)
+    if not account_id:
+        return SessionResponse(signed_in=False)
+
+    sb = get_supabase_client()
+    rows = sb.table("accounts").select(ACCOUNT_FIELDS).eq("id", account_id).limit(1).execute().data
+    if not rows:
+        return SessionResponse(signed_in=False)
+
+    if x_device_id and 3 <= len(x_device_id) <= 255:
+        player = _get_or_create_player(x_device_id)
+        if player.get("account_id") != account_id:
+            sb.rpc("link_player_to_account", {"p_player_id": player["id"], "p_account_id": account_id}).execute()
+            rows = sb.table("accounts").select(ACCOUNT_FIELDS).eq("id", account_id).limit(1).execute().data
+
+    set_session_cookie(response, create_session_token(account_id=account_id))
+    return SessionResponse(signed_in=True, account=rows[0])
+
+
+@router.post("/sign-out", summary="Sign out of every game")
+async def sign_out(response: Response) -> dict[str, bool]:
+    clear_session_cookie(response)
+    return {"signed_out": True}

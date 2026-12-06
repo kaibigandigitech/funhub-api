@@ -26,6 +26,8 @@ Centralized Python FastAPI backend for all FunHub games (MixMo, QuizMo, etc.)
 
 ### Credits
 - `GET /credits` - Get the Tokens balance
+- `POST /auth/session` - Is this browser signed in? Uses the shared `jbx_session` cookie (set on sign-in for `.byant.dev`), links the device and renews the cookie
+- `POST /auth/sign-out` - Sign out of every game
 - `POST /credits/use` - Spend Tokens on an action, e.g. `{"action": "mixmo.hint"}`. The server's price list sets the cost; Quizmo revives also send `session_token` and cost 1, 2, then 3 in one run
 - `GET /credits/prices` - The price list and Token packs
 - `GET /credits/history` - Recent purchases and spends
@@ -35,7 +37,7 @@ Centralized Python FastAPI backend for all FunHub games (MixMo, QuizMo, etc.)
 - `GET /progress/{game}` - Get the signed-in account's saved state (`data` is `null` if none)
 - `PUT /progress/{game}` - Save state, body `{"data": {...}}`, up to 100 KB. The game merges devices before saving.
 
-Both need `Authorization: Bearer <session token>` from `/auth/verify-otp`.
+Both need a sign-in: the shared `jbx_session` cookie, or `Authorization: Bearer <session token>` from `/auth/verify-otp`.
 
 ### Games
 - `POST /games/{game}/start` - Start game session (returns anti-cheat token)
@@ -71,6 +73,7 @@ Run the tests with `pytest`. They use a stand-in database client and need no Sup
 | `PAYPAL_CLIENT_ID` / `PAYPAL_CLIENT_SECRET` | for purchases | PayPal REST app keys (live in production) |
 | `ENVIRONMENT` | no | `production` (default) or `development` |
 | `ALLOWED_ORIGINS` | no | Comma-separated browser origins; defaults in `app/core/config.py` |
+| `COOKIE_DOMAIN` | no | Domain of the shared sign-in cookie; defaults to `.byant.dev` (ignored in development) |
 | `CRON_SECRET` | recommended | 16+ random characters. Vercel Cron sends it to `/cron/keepalive`, and other callers are refused. Without it the route is open (rate-limited). |
 
 The daily keep-alive in `vercel.json` stops Supabase from pausing the free production project. Vercel runs cron jobs only on production deployments, and the Hobby plan allows one run a day.

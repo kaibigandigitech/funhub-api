@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.5.0] - 2026-12-07
+
+> One sign-in for every game on byant.dev.
+
+### Added
+- **Shared sign-in**: signing in now also sets a `jbx_session` cookie for `.byant.dev` (secure, and page code can't read it), so mixmo.byant.dev, quizmo.byant.dev and jukebox.byant.dev all share one sign-in and one Token wallet. The API only accepts the cookie on requests from the allowed game sites, and ignores a stale or invalid one. A sign-in token sent in the `Authorization` header still works and takes priority.
+- `POST /auth/session`: tells a game whether this browser is signed in, links the game's device to the account (moving its guest Tokens over) and renews the cookie. A game that still holds a sign-in token from before gets the cookie this way.
+- `POST /auth/sign-out`: signs this browser out of every game.
+- quizmo.byant.dev and jukebox.byant.dev are allowed to call the API. The API now lives at g-api.byant.dev.
+
+The games start using the cookie in their next versions; until then nothing changes for players.
+
 ## [0.4.0] - 2026-12-06
 
 > Jukebox Tokens: the server sets every price, so a game can no longer choose what something costs.

@@ -5,6 +5,7 @@ from slowapi.errors import RateLimitExceeded
 from slowapi.middleware import SlowAPIMiddleware
 
 from app.api import api_router
+from app.core.auth import SessionCookieMiddleware
 from app.core.config import settings
 from app.core.limiter import limiter
 
@@ -35,6 +36,8 @@ def create_app() -> FastAPI:
 
     app.state.limiter = limiter
     app.add_middleware(SlowAPIMiddleware)
+    # Added last, so it runs first: routes then see the shared cookie as a sign-in header.
+    app.add_middleware(SessionCookieMiddleware)
     app.include_router(api_router)
     return app
 
