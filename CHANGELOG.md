@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.3.1] - 2026-12-06
+
+> Safer score submission for the leaderboard, ready for Quizmo.
+
+### Fixed
+- A game session could be used to submit scores more than once when the player wasn't registered yet, because the session was only recorded for known players. The player is now created first, and the session is claimed with the database's unique check, so two submissions at once can't both count.
+- After a player beat their own best, the leaderboard kept the date of the old best, so new bests didn't show on the daily and weekly boards.
+- The rank returned after a lower score was the rank of that score, not of the player's best.
+- Registering a device without a name reset its leaderboard name to "Anonymous".
+
+### Improved
+- Leaderboard names are tidied (extra spaces removed, at most 20 characters).
+
 ## [0.3.0] - 2026-12-06
 
 > Cloud save, so a signed-in player keeps their progress on every device.

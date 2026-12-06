@@ -147,58 +147,24 @@ async def check_session_used(session_token: str) -> bool:
     return len(result.data) > 0
 
 
-async def get_player_id_by_device(device_id: str) -> str | None:
-    """Get player UUID by device_id."""
+async def claim_session(
+    session_token: str, player_id: str, game_id: str, score: int, started_at: float
+) -> None:
+    """Records a game session as used. The unique session_token means a session can
+    score only once, even if two submissions race."""
     supabase = get_supabase_client()
-    result = (
-        supabase.table("players")
-        .select("id")
-        .eq("device_id", device_id)
-        .limit(1)
-        .execute()
-    )
-    if not result.data:
-        return None
-    return result.data[0]["id"]
-
-
-async def get_game_id_by_slug(game_slug: str) -> str | None:
-    """Get game UUID by slug."""
-    supabase = get_supabase_client()
-    result = (
-        supabase.table("games")
-        .select("id")
-        .eq("slug", game_slug)
-        .limit(1)
-        .execute()
-    )
-    if not result.data:
-        return None
-    return result.data[0]["id"]
-
-
-async def mark_session_used(
-    session_token: str, game_slug: str, device_id: str, score: int, started_at: float
-):
-    """Mark a game session as used after score submission."""
-    supabase = get_supabase_client()
-    ended_at = datetime.now(timezone.utc)
-    
-    # Get player_id and game_id
-    player_id = await get_player_id_by_device(device_id)
-    game_id = await get_game_id_by_slug(game_slug)
-    
-    if not player_id or not game_id:
-        # Can't mark session without valid player/game, but don't fail
-        return
-
-    supabase.table("game_sessions").insert(
-        {
-            "session_token": session_token,
-            "player_id": player_id,
-            "game_id": game_id,
-            "score": score,
-            "started_at": datetime.fromtimestamp(started_at, tz=timezone.utc).isoformat(),
-            "ended_at": ended_at.isoformat(),
-        }
-    ).execute()
+    try:
+        supabase.table("game_sessions").insert(
+            {
+                "session_token": session_token,
+                "player_id": player_id,
+                "game_id": game_id,
+                "score": score,
+                "started_at": datetime.fromtimestamp(started_at, tz=timezone.utc).isoformat(),
+                "ended_at": datetime.now(timezone.utc).isoformat(),
+            }
+        ).execute()
+    except Exception as exc:
+        if "duplicate" in str(exc).lower() or "23505" in str(exc):
+            raise HTTPException(status_code=400, detail="This game session has already been used") from None
+        raise

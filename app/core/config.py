@@ -25,7 +25,7 @@ class Settings(BaseSettings):
 
     # Defaults to production so a missing variable never exposes debug behaviour.
     environment: str = "production"
-    version: str = "0.3.0"
+    version: str = "0.3.1"
 
     jwt_secret: str = ""
     jwt_algorithm: str = "HS256"

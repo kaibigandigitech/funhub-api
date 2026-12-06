@@ -8,6 +8,9 @@ from fastapi.testclient import TestClient
 
 from app.api import auth as auth_api
 from app.api import credits as credits_api
+from app.api import games as games_api
+from app.api import leaderboard as leaderboard_api
+from app.api import players as players_api
 from app.api import progress as progress_api
 from app.core.auth import create_session_token
 from app.core.config import Settings
@@ -23,15 +26,20 @@ PLAYER = {"id": "p1", "device_id": "dev-1", "account_id": None, "local_credits":
 class FakeQuery:
     def __init__(self, db, table):
         self.db, self.table = db, table
+        self.failing = None
 
     def __getattr__(self, name):  # select/eq/limit/order/... are chainable no-ops
         def chain(*args, **kwargs):
             if name in ("insert", "update", "upsert"):
                 self.db.writes.append((self.table, name, args[0] if args else None))
+                if name == "insert" and self.table in self.db.fail_inserts:
+                    self.failing = self.db.fail_inserts[self.table]
             return self
         return chain
 
     def execute(self):
+        if self.failing:
+            raise self.failing
         return SimpleNamespace(data=self.db.rows.get(self.table, []), count=0)
 
 
@@ -40,6 +48,7 @@ class FakeDB:
         self.rows = rows or {}
         self.rpc_results = rpc or {}
         self.writes, self.rpcs = [], []
+        self.fail_inserts = {}
 
     def table(self, name):
         return FakeQuery(self, name)
@@ -57,7 +66,7 @@ class FakeDB:
 @pytest.fixture
 def db(monkeypatch):
     fake = FakeDB(rows={"players": [PLAYER], "used_order_ids": []})
-    for module in (auth_api, credits_api, progress_api):
+    for module in (auth_api, credits_api, progress_api, games_api, leaderboard_api, players_api):
         monkeypatch.setattr(module, "get_supabase_client", lambda: fake)
     return fake
 
@@ -235,3 +244,71 @@ def test_progress_save_deleted_account(db):
 def test_cors_allows_put():
     r = client.options("/progress/mixmo", headers={"Origin": "https://mixmo.byant.dev", "Access-Control-Request-Method": "PUT", "Access-Control-Request-Headers": "authorization,content-type"})
     assert r.status_code == 200 and "PUT" in r.headers["access-control-allow-methods"]
+
+
+def _game_token(seconds_ago=60, game="quizmo", device="dev-1"):
+    import time
+    import jwt as pyjwt
+    from app.core.config import settings
+    now = time.time()
+    payload = {"session_id": "s1", "game_slug": game, "device_id": device, "started_at": now - seconds_ago,
+               "iat": int(now), "exp": int(now) + 3600}
+    return pyjwt.encode(payload, settings.jwt_secret, algorithm=settings.jwt_algorithm)
+
+
+@pytest.fixture
+def board(db):
+    db.rows.update(games=[{"id": "g1"}], game_sessions=[], leaderboards=[])
+    return db
+
+
+def test_submit_score_first_time(board):
+    r = client.post("/leaderboard/quizmo/submit", json={"score": 10, "session_token": _game_token(), "display_name": "  Ana   B "})
+    assert r.status_code == 200 and r.json()["rank"] == 1
+    tables = [(t, op) for t, op, _ in board.writes]
+    # player saved, then session claimed, then the score
+    assert tables.index(("players", "upsert")) < tables.index(("game_sessions", "insert")) < tables.index(("leaderboards", "insert"))
+    assert ("players", "upsert", {"device_id": "dev-1", "display_name": "Ana B", "last_active_at": board.writes[0][2]["last_active_at"]}) in board.writes
+
+
+def test_submit_score_session_reused(board):
+    board.rows["game_sessions"] = [{"id": "used"}]
+    r = client.post("/leaderboard/quizmo/submit", json={"score": 10, "session_token": _game_token()})
+    assert r.status_code == 400 and not any(t == "leaderboards" for t, _, _ in board.writes)
+
+
+def test_submit_score_session_race(board):
+    board.fail_inserts["game_sessions"] = Exception('duplicate key value violates unique constraint (23505)')
+    r = client.post("/leaderboard/quizmo/submit", json={"score": 10, "session_token": _game_token()})
+    assert r.status_code == 400 and "already been used" in r.json()["detail"]
+    assert not any(t == "leaderboards" for t, _, _ in board.writes)
+
+
+def test_submit_score_too_fast_for_time(board):
+    r = client.post("/leaderboard/quizmo/submit", json={"score": 500, "session_token": _game_token(seconds_ago=30)})
+    assert r.status_code == 400 and not board.writes
+
+
+def test_submit_score_wrong_game(board):
+    r = client.post("/leaderboard/mixmo/submit", json={"score": 1, "session_token": _game_token(game="quizmo")})
+    assert r.status_code == 400
+
+
+def test_submit_lower_score_keeps_best(board):
+    board.rows["leaderboards"] = [{"id": "l1", "score": 50}]
+    r = client.post("/leaderboard/quizmo/submit", json={"score": 10, "session_token": _game_token()})
+    assert r.status_code == 200
+    assert not any(t == "leaderboards" and op in ("update", "insert") for t, op, _ in board.writes)
+
+
+def test_submit_higher_score_moves_date(board):
+    board.rows["leaderboards"] = [{"id": "l1", "score": 5}]
+    client.post("/leaderboard/quizmo/submit", json={"score": 10, "session_token": _game_token()})
+    update = next(p for t, op, p in board.writes if t == "leaderboards" and op == "update")
+    assert update["score"] == 10 and "created_at" in update
+
+
+def test_register_keeps_saved_name(db):
+    client.post("/players/register", json={"device_id": "dev-1"})
+    update = next(p for t, op, p in db.writes if t == "players" and op == "update")
+    assert "display_name" not in update

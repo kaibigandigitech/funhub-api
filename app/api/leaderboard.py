@@ -8,7 +8,7 @@ import logging
 from typing import Literal, Optional
 
 from fastapi import APIRouter, HTTPException, Query, Request
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from app.core.limiter import limiter
 from app.core.supabase import get_supabase_client
@@ -17,7 +17,7 @@ from app.api.games import (
     verify_game_session_token,
     validate_score,
     check_session_used,
-    mark_session_used,
+    claim_session,
 )
 
 logger = logging.getLogger(__name__)
@@ -27,8 +27,8 @@ router = APIRouter(prefix="/leaderboard", tags=["leaderboard"])
 
 class ScoreSubmitRequest(BaseModel):
     score: int
-    session_token: str
-    display_name: Optional[str] = None
+    session_token: str = Field(..., max_length=2048)
+    display_name: Optional[str] = Field(None, max_length=30)
 
 
 class ScoreSubmitResponse(BaseModel):
@@ -50,36 +50,21 @@ class LeaderboardResponse(BaseModel):
     entries: list[LeaderboardEntry]
 
 
+def clean_display_name(name: Optional[str]) -> str:
+    name = " ".join((name or "").split())[:20]
+    return name or "Anonymous"
+
+
 async def get_or_create_player(device_id: str, display_name: str) -> str:
-    """Get existing player by device_id or create new one. Returns player UUID."""
+    """The player for this device, created if new, with its display name updated. Returns its id."""
     supabase = get_supabase_client()
-    
-    # Check if player exists
-    existing = (
-        supabase.table("players")
-        .select("id")
-        .eq("device_id", device_id)
-        .limit(1)
-        .execute()
-    )
-    
-    if existing.data:
-        player_id = existing.data[0]["id"]
-        # Update display name and last_active
-        supabase.table("players").update({
-            "display_name": display_name,
-            "last_active_at": datetime.now(timezone.utc).isoformat(),
-            "updated_at": datetime.now(timezone.utc).isoformat(),
-        }).eq("id", player_id).execute()
-        return player_id
-    
-    # Create new player
+    now = datetime.now(timezone.utc).isoformat()
     result = (
         supabase.table("players")
-        .insert({
-            "device_id": device_id,
-            "display_name": display_name,
-        })
+        .upsert(
+            {"device_id": device_id, "display_name": display_name, "last_active_at": now},
+            on_conflict="device_id",
+        )
         .execute()
     )
     return result.data[0]["id"]
@@ -127,7 +112,7 @@ async def submit_score(
         device_id = session_data["device_id"]
         started_at = session_data["started_at"]
 
-        # 2. Check if session already used (use the actual token for lookup)
+        # 2. Quick check that the session wasn't used (claim_session enforces it)
         if await check_session_used(body.session_token):
             raise HTTPException(
                 status_code=400,
@@ -142,18 +127,14 @@ async def submit_score(
                 detail="Score validation failed",
             )
 
-        # 4. Mark session as used (use the actual token)
-        await mark_session_used(body.session_token, game_slug, device_id, body.score, started_at)
-
-        # 5. Get game_id and player_id
+        # 4. Player and game, then use up the session
         supabase = get_supabase_client()
-        display_name = body.display_name or "Anonymous"
-        
         game_id = await get_game_id(game_slug)
-        player_id = await get_or_create_player(device_id, display_name)
+        player_id = await get_or_create_player(device_id, clean_display_name(body.display_name))
+        await claim_session(body.session_token, player_id, game_id, body.score, started_at)
 
-        # 6. Save to leaderboard (upsert - only keep best score per player/game)
-        # Check if player already has a score for this game
+        # 5. Keep only the best score per player and game. created_at is when the
+        #    best was reached, which is what the daily and weekly boards filter on.
         existing = (
             supabase.table("leaderboards")
             .select("id, score")
@@ -164,16 +145,17 @@ async def submit_score(
         )
 
         is_new_best = False
+        best = body.score
+        now = datetime.now(timezone.utc).isoformat()
         if existing.data:
-            # Player has existing score - only update if new score is higher
-            existing_score = existing.data[0]["score"]
-            if body.score > existing_score:
+            best = max(body.score, existing.data[0]["score"])
+            if body.score > existing.data[0]["score"]:
                 supabase.table("leaderboards").update({
                     "score": body.score,
+                    "created_at": now,
                 }).eq("id", existing.data[0]["id"]).execute()
                 is_new_best = True
         else:
-            # No existing score - insert new record
             supabase.table("leaderboards").insert({
                 "game_id": game_id,
                 "player_id": player_id,
@@ -181,12 +163,12 @@ async def submit_score(
             }).execute()
             is_new_best = True
 
-        # 7. Calculate rank
+        # 6. Calculate rank
         rank_result = (
             supabase.table("leaderboards")
             .select("id", count="exact")
             .eq("game_id", game_id)
-            .gt("score", body.score)
+            .gt("score", best)
             .execute()
         )
         rank = (rank_result.count or 0) + 1

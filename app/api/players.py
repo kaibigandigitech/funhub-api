@@ -11,7 +11,7 @@ router = APIRouter(prefix="/players", tags=["players"])
 
 class PlayerRegisterRequest(BaseModel):
     device_id: str = Field(..., min_length=3, max_length=255)
-    display_name: Optional[str] = None
+    display_name: Optional[str] = Field(None, max_length=30)
 
 
 class PlayerResponse(BaseModel):
@@ -69,7 +69,8 @@ async def register_player(payload: PlayerRegisterRequest) -> PlayerResponse:
         res = (
             sb.table("players")
             .update({
-                "display_name": display_name,
+                # Keep the saved name unless the game sends one.
+                **({"display_name": display_name} if payload.display_name else {}),
                 "last_active_at": now,
                 "updated_at": now,
             })
