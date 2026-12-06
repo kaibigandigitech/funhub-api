@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.4.0] - 2026-12-06
+
+> Jukebox Tokens: the server sets every price, so a game can no longer choose what something costs.
+
+### Changed
+- `POST /credits/use` now takes an `action` (`mixmo.hint`, `quizmo.revive`, `quizmo.powerup.freeze`, `quizmo.powerup.fifty`, `quizmo.powerup.skip`) and charges the price from the server's list. Before, the game sent the amount itself. Older game versions still work: their `type` is mapped to an action and their `amount` is ignored. An unknown action is refused.
+- Spends are logged under the action's name (e.g. `mixmo.hint`) and game.
+
+### Added
+- **Revive ladder**: a Quizmo revive costs 1, 2, then 3 Tokens within one run, and a fourth is refused. The game sends its run's `session_token`; without one (Quizmo 0.2.0) a revive costs 1.
+- `GET /credits/prices`: the price list, the revive ladder and the Token packs.
+- `GET /credits/history`: the latest purchases and spends for the signed-in account, or for the device if not signed in.
+
 ## [0.3.2] - 2026-12-06
 
 > A daily keep-alive, so the free production database never pauses.

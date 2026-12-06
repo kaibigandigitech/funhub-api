@@ -4,9 +4,10 @@ from typing import Any, Optional
 
 import httpx
 
-from fastapi import APIRouter, Header, HTTPException, Request, status
+from fastapi import APIRouter, Header, HTTPException, Query, Request, status
 from pydantic import BaseModel, Field
 
+from app.api.games import verify_game_session_token
 from app.core.auth import account_id_from_header
 from app.core.config import settings
 from app.core.limiter import limiter
@@ -22,9 +23,34 @@ class CreditsResponse(BaseModel):
     source: str
 
 
+# ---------- Jukebox Tokens price list ----------
+# Games ask for an action; the server decides what it costs. A client can no
+# longer choose its own price.
+REVIVE_PRICES = (1, 2, 3)  # 1st, 2nd and 3rd revive in one Quizmo run; no 4th
+PRICES: dict[str, int] = {
+    "mixmo.hint": 1,
+    "quizmo.revive": REVIVE_PRICES[0],
+    "quizmo.powerup.freeze": 1,
+    "quizmo.powerup.fifty": 1,
+    "quizmo.powerup.skip": 1,
+}
+# Older game versions send a "type" (and an amount, which is ignored).
+LEGACY_TYPES: dict[str, str] = {
+    "use_hint": "mixmo.hint",
+    "revive": "quizmo.revive",
+    "powerup_freeze": "quizmo.powerup.freeze",
+    "powerup_fifty": "quizmo.powerup.fifty",
+    "powerup_skip": "quizmo.powerup.skip",
+}
+
+
 class UseCreditsPayload(BaseModel):
-    amount: int = Field(..., gt=0)
-    type: str = Field(..., min_length=2, max_length=50)
+    action: Optional[str] = Field(None, min_length=3, max_length=50)
+    # The current game run, so a Quizmo revive costs more each time and stops after three.
+    session_token: Optional[str] = Field(None, max_length=2048)
+    # Sent by older game versions. The amount is ignored: the price list decides.
+    amount: Optional[int] = Field(None, gt=0)
+    type: Optional[str] = Field(None, min_length=2, max_length=50)
     game: Optional[str] = None
 
 
@@ -37,6 +63,7 @@ class UseCreditsResponse(BaseModel):
     credits: int
     used: int
     source: str
+    action: Optional[str] = None
 
 
 def _require_device(device_id: Optional[str]) -> str:
@@ -134,11 +161,86 @@ async def use_credits(request: Request, payload: UseCreditsPayload, x_device_id:
 
     _update_last_active(player["id"])
 
+    action = _resolve_action(payload)
+    price, metadata = PRICES[action], {}
+    if action == "quizmo.revive":
+        price, metadata = _revive_price(payload.session_token, device_id)
+
     account_id = account_id_from_header(authorization) or player.get("account_id")
     new_balance = _change_credits(
-        account_id=account_id, player_id=player["id"], delta=-payload.amount, type_=payload.type, game=payload.game
+        account_id=account_id,
+        player_id=player["id"],
+        delta=-price,
+        type_=action,
+        game=action.split(".", 1)[0],
+        metadata=metadata,
     )
-    return UseCreditsResponse(credits=new_balance, used=payload.amount, source="account" if account_id else "local")
+    return UseCreditsResponse(credits=new_balance, used=price, source="account" if account_id else "local", action=action)
+
+
+def _resolve_action(payload: UseCreditsPayload) -> str:
+    action = payload.action or LEGACY_TYPES.get(payload.type or "")
+    if not action or action not in PRICES:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Unknown action")
+    return action
+
+
+def _revive_price(session_token: Optional[str], device_id: str) -> tuple[int, dict[str, Any]]:
+    """Revives get dearer within one run (1, 2, 3 tokens) and stop after the third."""
+    if not session_token:
+        # Quizmo 0.2.0 doesn't send its run yet: flat price until it updates.
+        return REVIVE_PRICES[0], {}
+    claims = verify_game_session_token(session_token)
+    session_id = claims.get("session_id")
+    if not session_id or claims.get("game_slug") != "quizmo" or claims.get("device_id") != device_id:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid game session")
+    sb = get_supabase_client()
+    used = (
+        sb.table("credit_transactions")
+        .select("id")
+        .eq("type", "quizmo.revive")
+        .eq("metadata->>session_id", session_id)
+        .execute()
+    )
+    count = len(used.data or [])
+    if count >= len(REVIVE_PRICES):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="No revives left in this run")
+    return REVIVE_PRICES[count], {"session_id": session_id}
+
+
+@router.get("/prices", summary="Token prices and packs")
+async def prices() -> dict[str, Any]:
+    packs = [{"id": pid, **info} for pid, info in CREDIT_PACKAGES.items() if pid != "best-value"]
+    return {"actions": PRICES, "revive_prices": list(REVIVE_PRICES), "packs": packs}
+
+
+class HistoryEntry(BaseModel):
+    amount: int
+    type: str
+    game_slug: Optional[str] = None
+    created_at: str
+
+
+@router.get("/history", summary="Recent token purchases and spends")
+@limiter.limit("30/minute")
+async def history(
+    request: Request,
+    limit: int = Query(30, ge=1, le=100),
+    x_device_id: Optional[str] = Header(None, alias="X-Device-ID"),
+    authorization: Optional[str] = Header(None),
+) -> dict[str, Any]:
+    device_id = _require_device(x_device_id)
+    player = _fetch_player(device_id)
+    if not player:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Player not found")
+
+    account_id = account_id_from_header(authorization) or player.get("account_id")
+    sb = get_supabase_client()
+    query = sb.table("credit_transactions").select("amount,type,game_slug,created_at")
+    query = query.eq("account_id", account_id) if account_id else query.eq("player_id", player["id"])
+    rows = query.order("created_at", desc=True).limit(limit).execute().data or []
+    entries = [HistoryEntry(**{k: row.get(k) for k in HistoryEntry.model_fields}) for row in rows]
+    return {"entries": [e.model_dump() for e in entries], "source": "account" if account_id else "local"}
 
 
 @router.post("/verify-purchase", summary="Verify PayPal order and grant credits")

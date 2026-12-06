@@ -25,8 +25,10 @@ Centralized Python FastAPI backend for all FunHub games (MixMo, QuizMo, etc.)
 - `POST /auth/verify-otp` - Verify OTP and get session token
 
 ### Credits
-- `GET /credits` - Get credit balance
-- `POST /credits/use` - Use credits
+- `GET /credits` - Get the Tokens balance
+- `POST /credits/use` - Spend Tokens on an action, e.g. `{"action": "mixmo.hint"}`. The server's price list sets the cost; Quizmo revives also send `session_token` and cost 1, 2, then 3 in one run
+- `GET /credits/prices` - The price list and Token packs
+- `GET /credits/history` - Recent purchases and spends
 - `POST /credits/verify-purchase` - Verify PayPal payment
 
 ### Cloud save

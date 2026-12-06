@@ -130,15 +130,82 @@ def test_verify_otp_success_links_player(db):
 
 def test_use_credits_atomic(db):
     db.rpc_results["change_credits"] = 2
-    r = client.post("/credits/use", json={"amount": 1, "type": "use_hint", "game": "mixmo"}, headers={"X-Device-ID": "dev-1"})
-    assert r.json() == {"credits": 2, "used": 1, "source": "local"}
+    r = client.post("/credits/use", json={"action": "mixmo.hint"}, headers={"X-Device-ID": "dev-1"})
+    assert r.json() == {"credits": 2, "used": 1, "source": "local", "action": "mixmo.hint"}
     name, params = db.rpcs[0]
     assert name == "change_credits" and params["p_delta"] == -1 and params["p_player_id"] == "p1"
+    assert params["p_type"] == "mixmo.hint" and params["p_game_slug"] == "mixmo"
+
+
+def test_use_credits_ignores_client_amount(db):
+    """Older games send an amount; the server's price list decides instead."""
+    db.rpc_results["change_credits"] = 2
+    r = client.post("/credits/use", json={"amount": 99, "type": "powerup_skip", "game": "quizmo"}, headers={"X-Device-ID": "dev-1"})
+    assert r.json()["used"] == 1 and r.json()["action"] == "quizmo.powerup.skip"
+    assert db.rpcs[0][1]["p_delta"] == -1 and db.rpcs[0][1]["p_type"] == "quizmo.powerup.skip"
+
+
+@pytest.mark.parametrize("body", [{"action": "mixmo.free_money"}, {"type": "use_hint_x", "amount": 1}, {}])
+def test_use_credits_unknown_action(db, body):
+    r = client.post("/credits/use", json=body, headers={"X-Device-ID": "dev-1"})
+    assert r.status_code == 400 and r.json()["detail"] == "Unknown action" and not db.rpcs
+
+
+@pytest.mark.parametrize("earlier,price", [(0, 1), (1, 2), (2, 3)])
+def test_revive_gets_dearer_in_one_run(db, earlier, price):
+    token, _ = games_api.create_game_session_token("quizmo", "dev-1")
+    db.rows["credit_transactions"] = [{"id": f"t{i}"} for i in range(earlier)]
+    db.rpc_results["change_credits"] = 10
+    r = client.post("/credits/use", json={"action": "quizmo.revive", "session_token": token}, headers={"X-Device-ID": "dev-1"})
+    assert r.status_code == 200 and r.json()["used"] == price
+    session_id = games_api.verify_game_session_token(token)["session_id"]
+    assert db.rpcs[0][1]["p_delta"] == -price and db.rpcs[0][1]["p_metadata"] == {"session_id": session_id}
+
+
+def test_no_fourth_revive(db):
+    token, _ = games_api.create_game_session_token("quizmo", "dev-1")
+    db.rows["credit_transactions"] = [{"id": "a"}, {"id": "b"}, {"id": "c"}]
+    r = client.post("/credits/use", json={"action": "quizmo.revive", "session_token": token}, headers={"X-Device-ID": "dev-1"})
+    assert r.status_code == 400 and r.json()["detail"] == "No revives left in this run" and not db.rpcs
+
+
+@pytest.mark.parametrize("game,device", [("mixmo", "dev-1"), ("quizmo", "someone-else")])
+def test_revive_rejects_other_runs(db, game, device):
+    token, _ = games_api.create_game_session_token(game, device)
+    r = client.post("/credits/use", json={"action": "quizmo.revive", "session_token": token}, headers={"X-Device-ID": "dev-1"})
+    assert r.status_code == 400 and r.json()["detail"] == "Invalid game session" and not db.rpcs
+
+
+def test_revive_without_run_is_flat_price(db):
+    """Quizmo 0.2.0 doesn't send its run yet."""
+    db.rpc_results["change_credits"] = 4
+    r = client.post("/credits/use", json={"amount": 1, "type": "revive", "game": "quizmo"}, headers={"X-Device-ID": "dev-1"})
+    assert r.json()["used"] == 1 and db.rpcs[0][1]["p_metadata"] == {}
+
+
+def test_prices():
+    body = client.get("/credits/prices").json()
+    assert body["actions"]["mixmo.hint"] == 1 and body["revive_prices"] == [1, 2, 3]
+    assert [p["id"] for p in body["packs"]] == ["starter", "popular", "value", "mega"]
+
+
+def test_history(db):
+    db.rows["credit_transactions"] = [
+        {"amount": -1, "type": "mixmo.hint", "game_slug": "mixmo", "created_at": "2026-12-06T10:00:00Z", "metadata": {"x": 1}},
+        {"amount": 15, "type": "purchase", "game_slug": None, "created_at": "2026-12-05T10:00:00Z"},
+    ]
+    r = client.get("/credits/history", headers={"X-Device-ID": "dev-1"})
+    assert r.status_code == 200 and r.json()["source"] == "local"
+    assert r.json()["entries"][0] == {"amount": -1, "type": "mixmo.hint", "game_slug": "mixmo", "created_at": "2026-12-06T10:00:00Z"}
+
+
+def test_history_needs_device(db):
+    assert client.get("/credits/history").status_code == 400
 
 
 def test_use_credits_insufficient(db):
     db.rpc_results["change_credits"] = Exception("insufficient_credits")
-    r = client.post("/credits/use", json={"amount": 5, "type": "use_hint"}, headers={"X-Device-ID": "dev-1"})
+    r = client.post("/credits/use", json={"action": "mixmo.hint"}, headers={"X-Device-ID": "dev-1"})
     assert r.status_code == 400 and r.json()["detail"] == "Insufficient credits"
 
 
