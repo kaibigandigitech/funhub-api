@@ -8,6 +8,8 @@ from fastapi.testclient import TestClient
 
 from app.api import auth as auth_api
 from app.api import credits as credits_api
+from app.api import progress as progress_api
+from app.core.auth import create_session_token
 from app.core.config import Settings
 from app.core.limiter import limiter
 from app.main import app
@@ -55,7 +57,7 @@ class FakeDB:
 @pytest.fixture
 def db(monkeypatch):
     fake = FakeDB(rows={"players": [PLAYER], "used_order_ids": []})
-    for module in (auth_api, credits_api):
+    for module in (auth_api, credits_api, progress_api):
         monkeypatch.setattr(module, "get_supabase_client", lambda: fake)
     return fake
 
@@ -178,3 +180,58 @@ def test_client_ip_trusts_forwarded_only_on_vercel(monkeypatch):
     assert client_ip(Request(scope)) == "127.0.0.1"
     monkeypatch.setenv("VERCEL", "1")
     assert client_ip(Request(scope)) == "9.9.9.9"
+
+
+def _signed_in(account_id="acc1"):
+    return {"Authorization": f"Bearer {create_session_token(account_id)}"}
+
+
+def test_progress_needs_sign_in(db):
+    assert client.get("/progress/mixmo").status_code == 401
+    assert client.put("/progress/mixmo", json={"data": {}}).status_code == 401
+    bad = {"Authorization": "Bearer not-a-token"}
+    assert client.get("/progress/mixmo", headers=bad).status_code == 401
+
+
+def test_game_session_token_is_not_a_sign_in(db):
+    from app.api.games import create_game_session_token
+    token, _ = create_game_session_token("mixmo", "dev-1")
+    r = client.get("/progress/mixmo", headers={"Authorization": f"Bearer {token}"})
+    assert r.status_code == 401
+
+
+def test_progress_unknown_game(db):
+    assert client.get("/progress/chess", headers=_signed_in()).status_code == 404
+
+
+def test_progress_empty_then_saved(db):
+    db.rows["games"] = [{"id": "g1"}]
+    r = client.get("/progress/mixmo", headers=_signed_in())
+    assert r.status_code == 200 and r.json() == {"data": None, "updated_at": None}
+
+    db.rows["game_progress"] = [{"progress_data": {"discovered": ["Fire"]}, "updated_at": "2026-12-06T00:00:00+00:00"}]
+    r = client.get("/progress/mixmo", headers=_signed_in())
+    assert r.json()["data"] == {"discovered": ["Fire"]}
+
+
+def test_progress_save(db):
+    db.rpc_results["save_progress"] = "2026-12-06T00:00:00+00:00"
+    r = client.put("/progress/mixmo", json={"data": {"discovered": ["Fire"]}}, headers=_signed_in("acc9"))
+    assert r.status_code == 200
+    assert db.rpcs == [("save_progress", {"p_account_id": "acc9", "p_game_slug": "mixmo", "p_data": {"discovered": ["Fire"]}})]
+
+
+def test_progress_save_too_large(db):
+    r = client.put("/progress/mixmo", json={"data": {"x": "a" * 100_001}}, headers=_signed_in())
+    assert r.status_code == 413 and not db.rpcs
+
+
+def test_progress_save_deleted_account(db):
+    db.rpc_results["save_progress"] = Exception("account_not_found")
+    r = client.put("/progress/mixmo", json={"data": {}}, headers=_signed_in())
+    assert r.status_code == 401
+
+
+def test_cors_allows_put():
+    r = client.options("/progress/mixmo", headers={"Origin": "https://mixmo.byant.dev", "Access-Control-Request-Method": "PUT", "Access-Control-Request-Headers": "authorization,content-type"})
+    assert r.status_code == 200 and "PUT" in r.headers["access-control-allow-methods"]

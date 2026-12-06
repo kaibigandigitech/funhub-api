@@ -1,6 +1,18 @@
 # Changelog
 
-## [0.2.0] - Unreleased
+## [0.3.0] - 2026-12-06
+
+> Cloud save, so a signed-in player keeps their progress on every device.
+
+### Added
+- **Cloud save**: `GET` and `PUT /progress/{game}` keep one saved state per account and game, up to 100 KB. Run `supabase/migrations/001_save_progress.sql` on existing databases.
+
+### Improved
+- Players stay signed in for **30 days** instead of 7.
+- Sign-in tokens are checked for their type, so a game-session token can no longer be used as a sign-in.
+- The sign-in check is shared by every route (`require_account` in `app/core/auth.py`).
+
+## [0.2.0] - 2026-12-06
 
 > Moves the API from Render to Vercel, on a new locked-down Supabase database.
 

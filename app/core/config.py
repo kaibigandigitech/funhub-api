@@ -25,11 +25,11 @@ class Settings(BaseSettings):
 
     # Defaults to production so a missing variable never exposes debug behaviour.
     environment: str = "production"
-    version: str = "0.2.0"
+    version: str = "0.3.0"
 
     jwt_secret: str = ""
     jwt_algorithm: str = "HS256"
-    jwt_exp_minutes: int = 60 * 24 * 7  # 7 days
+    jwt_exp_minutes: int = 60 * 24 * 30  # 30 days, so players stay signed in
 
     # Comma-separated list of browser origins allowed to call the API.
     allowed_origins: str = DEFAULT_ALLOWED_ORIGINS

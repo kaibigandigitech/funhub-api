@@ -4,11 +4,10 @@ from typing import Any, Optional
 
 import httpx
 
-import jwt
 from fastapi import APIRouter, Header, HTTPException, Request, status
 from pydantic import BaseModel, Field
 
-from app.core.auth import verify_session_token
+from app.core.auth import account_id_from_header
 from app.core.config import settings
 from app.core.limiter import limiter
 from app.core.supabase import get_supabase_client
@@ -44,21 +43,6 @@ def _require_device(device_id: Optional[str]) -> str:
     if not device_id:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Missing X-Device-ID header")
     return device_id
-
-
-def _get_account_id_from_auth(auth_header: Optional[str]) -> Optional[str]:
-    if not auth_header:
-        return None
-    if not auth_header.lower().startswith("bearer "):
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid Authorization header")
-    token = auth_header.split(" ", 1)[1]
-    try:
-        payload = verify_session_token(token)
-        return payload.get("sub")
-    except jwt.ExpiredSignatureError:
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Token expired") from None
-    except jwt.InvalidTokenError:
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid token") from None
 
 
 def _fetch_player(device_id: str) -> Optional[dict[str, Any]]:
@@ -129,7 +113,7 @@ async def get_credits(x_device_id: Optional[str] = Header(None, alias="X-Device-
 
     _update_last_active(player["id"])
 
-    account_id = _get_account_id_from_auth(authorization) or player.get("account_id")
+    account_id = account_id_from_header(authorization) or player.get("account_id")
     if account_id:
         account = _fetch_account(account_id)
         if not account:
@@ -150,7 +134,7 @@ async def use_credits(request: Request, payload: UseCreditsPayload, x_device_id:
 
     _update_last_active(player["id"])
 
-    account_id = _get_account_id_from_auth(authorization) or player.get("account_id")
+    account_id = account_id_from_header(authorization) or player.get("account_id")
     new_balance = _change_credits(
         account_id=account_id, player_id=player["id"], delta=-payload.amount, type_=payload.type, game=payload.game
     )
@@ -211,7 +195,7 @@ async def verify_purchase(
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Payment amount does not match package price")
 
     # 4. Record the order and add the credits in one transaction
-    account_id = _get_account_id_from_auth(authorization) or player.get("account_id")
+    account_id = account_id_from_header(authorization) or player.get("account_id")
     try:
         new_balance = sb.rpc(
             "grant_purchase",

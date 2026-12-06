@@ -6,7 +6,7 @@ Centralized Python FastAPI backend for all FunHub games (MixMo, QuizMo, etc.)
 
 - **Unified Credits System** - Credits work across all games
 - **OTP Authentication** - Passwordless email verification
-- **Cross-Device Sync** - Link account via email
+- **Cloud Save** - Signed-in players keep their game progress across devices
 - **Anti-Cheat** - Signed game sessions with score validation
 - **PayPal Integration** - Server-side payment verification
 - **Leaderboards** - Daily, weekly, and all-time rankings
@@ -28,6 +28,12 @@ Centralized Python FastAPI backend for all FunHub games (MixMo, QuizMo, etc.)
 - `GET /credits` - Get credit balance
 - `POST /credits/use` - Use credits
 - `POST /credits/verify-purchase` - Verify PayPal payment
+
+### Cloud save
+- `GET /progress/{game}` - Get the signed-in account's saved state (`data` is `null` if none)
+- `PUT /progress/{game}` - Save state, body `{"data": {...}}`, up to 100 KB. The game merges devices before saving.
+
+Both need `Authorization: Bearer <session token>` from `/auth/verify-otp`.
 
 ### Games
 - `POST /games/{game}/start` - Start game session (returns anti-cheat token)
@@ -66,9 +72,15 @@ Run the tests with `pytest`. They use a stand-in database client and need no Sup
 
 ## Database
 
-Create a Supabase project and run `supabase/schema.sql` once in the SQL Editor. It creates every table, the credit, purchase and sign-in functions, and seeds the `mixmo` and `quizmo` games.
+Create a Supabase project and run `supabase/schema.sql` once in the SQL Editor. It creates every table, the credit, purchase, sign-in and cloud-save functions, and seeds the `mixmo` and `quizmo` games.
 
 Row-level security is on for every table with no policies, and the browser roles (`anon`, `authenticated`) have no privileges, so only this API, using the secret key, can read or write data.
+
+To update a database created from an older `schema.sql`, run the files in `supabase/migrations/` that it hasn't had yet, in order:
+
+| File | Version | Adds |
+|------|---------|------|
+| `001_save_progress.sql` | 0.3.0 | `save_progress` function for cloud save |
 
 ## Deployment (Vercel)
 
